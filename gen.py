@@ -254,6 +254,13 @@ edit(os.path.join(RA, 'tasks/task_save.c'), '      if (!state->file)\n         r
      '         char err[PATH_MAX_LENGTH + 64];\n         snprintf(err, sizeof(err), "%s %s", msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO), state->path);\n'
      '         task_set_error(task, strdup(err));\n         task_save_handler_finished(task, state);\n         return;\n      }\n#else\n         return;\n#endif\n   }\n\n   if (!state->data)\n',
      '(not tried again for ever: its error, and done)')
+# a folder is made only from a path of text: one with other bytes in it (a pointer to memory since reused: one was
+# made of RGUI's frame) is refused, and noted (src/wup_drivers.c: logs/badpath.txt, with who asked)
+edit(os.path.join(RA, 'libretro-common/vfs/vfs_implementation.c'), 'int retro_vfs_mkdir_impl(const char *dir)\n{\n',
+     'int retro_vfs_mkdir_impl(const char *dir)\n{\n#if defined(__WUP__) && defined(RARCH_INTERNAL)\n'
+     '   extern int wup_path_refused(const char *path, void *from);\n'
+     '   if (wup_path_refused(dir, __builtin_return_address(0)))\n      return -1;\n#endif\n',
+     'extern int wup_path_refused(const char *path, void *from);')
 edit(os.path.join(RA, 'config.def.h'), '#if defined(DINGUX)\n#define DEFAULT_INPUT_MAX_USERS 1',
      '#if defined(DINGUX) || defined(__WUP__)               /* (one controller: and the build holds MAX_USERS) */\n#define DEFAULT_INPUT_MAX_USERS 1', '__WUP__)               /* (one controller')
 edit(os.path.join(RA, 'input/input_defines.h'), '#define MAX_USERS                      16',

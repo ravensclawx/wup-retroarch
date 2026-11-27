@@ -9,8 +9,9 @@
  *   Controller: the pad's buttons as RetroArch's (button n is RETRO_DEVICE_ID_JOYPAD_n, with a built-in profile for
  *     the bindings: gen.py), both sticks, the rumble motor. Home: the menu over a game; with no game, back to the
  *     Homebrew Menu.
- *   Platform: RetroArch's folders under /retroarch (as on the Switch), games in /roms; the cores are libraries in
- *     /retroarch/cores, loaded as RetroArch runs (HAVE_DYNAMIC: libwup's dlopen, include/dlfcn.h). */
+ *   Platform: everything of RetroArch's in its own folder, the one its .wup is in (/apps/retroarch: libwup's
+ *     wup_app_dir): its settings, saves and states, the games (roms/), and the cores (cores/), libraries loaded as
+ *     RetroArch runs (HAVE_DYNAMIC: libwup's dlopen, include/dlfcn.h). Nothing at the filesystem's root. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,18 +35,44 @@
 #include "tasks/tasks_internal.h"
 #endif
 
-/* an abort or a failed assert (RetroArch's, or a core's) leaves a note, /retroarch/logs/abort.txt: who called it
+/* an abort or a failed assert (RetroArch's, or a core's) leaves a note, logs/abort.txt in its folder: who called it
    (in a core: the library and the offset in it), and the memory free then */
 #include <dlfcn.h>
 #include <unistd.h>
+static const char *base_dir(void) {                    /* RetroArch's folder: its .wup's */
+   const char *d = wup_app_dir();
+   return d && *d ? d : "/apps/retroarch";
+}
 static void abort_note(const char *what, const char *detail, void *from) {
-   FILE *f = fopen("/retroarch/logs/abort.txt", "w");
+   char path[96]; snprintf(path, sizeof path, "%s/logs/abort.txt", base_dir());
+   FILE *f = fopen(path, "w");
    if (f) {
       unsigned off = 0; const char *lib = wup_dl_where(from, &off);
       extern size_t wup_mem_free(void);
       fprintf(f, "%s %s\nfrom %p (%s + 0x%x)\nfree memory %u KB\n", what, detail ? detail : "", from, lib ? lib : "RetroArch", off, (unsigned)(wup_mem_free() >> 10));
       fclose(f);
    }
+}
+/* a path RetroArch would make a folder of (gen.py: retro_vfs_mkdir_impl): refused if it is not text (a pointer to
+   memory since reused), with a note of who asked (logs/badpath.txt: the caller, and what on the stack looks like code) */
+int wup_path_refused(const char *path, void *from) {
+   const unsigned char *p = (const unsigned char *)path;
+   int n = 0;
+   if (!p) return 1;
+   for (; p[n] && n < 255; n++) if (p[n] < 0x20 || p[n] > 0x7e) break;
+   if (!p[n]) return 0;
+   char note[96]; snprintf(note, sizeof note, "%s/logs/badpath.txt", base_dir());
+   FILE *f = fopen(note, "w");
+   if (f) {
+      extern char __bss_start[];
+      volatile uint32_t mark = 0; const uint32_t *sp = (const uint32_t *)&mark;
+      fprintf(f, "mkdir of a path that is not text (%d good bytes), from %p\nstack:", n, from);
+      for (int i = 0, k = 0; i < 400 && k < 24; i++)
+         if (sp[i] >= 0x80000u && sp[i] < (uint32_t)__bss_start) { fprintf(f, " %08x", (unsigned)sp[i]); k++; }
+      fprintf(f, "\n");
+      fclose(f);
+   }
+   return 1;
 }
 void abort(void) { abort_note("abort", NULL, __builtin_return_address(0)); _exit(134); }
 void __assert_func(const char *file, int line, const char *func, const char *expr) {
@@ -396,7 +423,7 @@ input_driver_t input_wup = {
 };
 
 /* ================= the platform ================= */
-#define BASE "/retroarch"
+#define BASE base_dir()
 static void dir_(enum default_dirs d, const char *sub) {
    fill_pathname_join(g_defaults.dirs[d], BASE, sub, sizeof(g_defaults.dirs[d]));
    mkdir(g_defaults.dirs[d], 0777);
@@ -410,8 +437,7 @@ static void wup_get_env(int *argc, char *argv[], void *args, void *params_data) 
    dir_(DEFAULT_DIR_CACHE, "temp"); dir_(DEFAULT_DIR_LOGS, "logs"); dir_(DEFAULT_DIR_CHEATS, "cheats");
    dir_(DEFAULT_DIR_CORE_ASSETS, "downloads"); dir_(DEFAULT_DIR_THUMBNAILS, "thumbnails");
    strlcpy(g_defaults.dirs[DEFAULT_DIR_CONTENT_HISTORY], BASE, sizeof(g_defaults.dirs[DEFAULT_DIR_CONTENT_HISTORY]));
-   strlcpy(g_defaults.dirs[DEFAULT_DIR_MENU_CONTENT], "/roms", sizeof(g_defaults.dirs[DEFAULT_DIR_MENU_CONTENT]));
-   mkdir("/roms", 0777);
+   dir_(DEFAULT_DIR_MENU_CONTENT, "roms");             /* (the games: beside it too) */
    fill_pathname_join(g_defaults.path_config, BASE, "retroarch.cfg", sizeof(g_defaults.path_config));
    /* the first start: RetroArch's defaults per platform are compiled into it (configuration.c), and an unknown one
       gets "null" drivers: the pad's are named here instead, with what suits a 108 MHz ARM9 without floating point
@@ -423,7 +449,8 @@ static void wup_get_env(int *argc, char *argv[], void *args, void *params_data) 
          fputs("video_driver = \"wup\"\naudio_driver = \"wup\"\ninput_driver = \"wup\"\ninput_joypad_driver = \"wup\"\n"
                "menu_driver = \"rgui\"\naudio_resampler = \"nearest\"\naudio_out_rate = \"48000\"\n"
                "audio_latency = \"96\"\nvideo_threaded = \"false\"\nvideo_vsync = \"true\"\n"
-               "rgui_browser_directory = \"/roms\"\ninput_max_users = \"1\"\n", f);
+               "input_max_users = \"1\"\n", f);
+         fprintf(f, "rgui_browser_directory = \"%s/roms\"\n", BASE);
          fclose(f);
       }
    }
@@ -451,7 +478,9 @@ int runloop_iterate(void);
 void task_queue_check(void);
 void main_exit(void *args);
 int main(void) {
-   static char *argv[] = { "/apps/retroarch/retroarch.wup", NULL };
+   static char self[96];
+   snprintf(self, sizeof self, "%s/retroarch.wup", base_dir());
+   static char *argv[] = { self, NULL };
    screen_start();
    if (rarch_main(1, argv, NULL)) return 1;
    while (runloop_iterate() != -1) task_queue_check();

@@ -10,7 +10,8 @@ Get it from the Homebrew Menu's **App Store** (+). It comes with its cores:
 | Gambatte | Game Boy, Game Boy Color | `.gb` `.gbc` |
 | QuickNES | NES, Famicom | `.nes` |
 
-Copy your games to `/roms` over File Sharing, then **Load Content**: RetroArch picks the core from the file.
+Copy your games to `/apps/retroarch/roms` over File Sharing, then **Load Content**: RetroArch picks the core from the
+file.
 
 ## Controls
 
@@ -24,14 +25,16 @@ Copy your games to `/roms` over File Sharing, then **Load Content**: RetroArch p
 
 ## Where things are
 
+Everything of RetroArch's is in its own folder, `/apps/retroarch/`:
+
 | | |
 |---|---|
-| `/roms` | your games |
-| `/retroarch/cores` | the cores (`*_libretro.so`) |
-| `/retroarch/info` | their info files (names, systems, file types) |
-| `/retroarch/saves`, `/retroarch/states` | battery saves and save states |
-| `/retroarch/retroarch.cfg` | RetroArch's settings |
-| `/retroarch/logs/abort.txt` | left behind if RetroArch or a core gives up: what, where, and the memory free |
+| `roms/` | your games |
+| `cores/` | the cores (`*_libretro.so`) |
+| `info/` | their info files (names, systems, file types) |
+| `saves/`, `states/` | battery saves and save states |
+| `retroarch.cfg` | RetroArch's settings |
+| `logs/abort.txt` | left behind if RetroArch or a core gives up: what, where, and the memory free |
 
 ## How it's made
 
