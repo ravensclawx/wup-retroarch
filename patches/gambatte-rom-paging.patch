@@ -1,0 +1,227 @@
+--- a/libgambatte/src/mem/memptrs.h
++++ b/libgambatte/src/mem/memptrs.h
+@@ -21,6 +21,14 @@
+ 
+ namespace gambatte
+ {
++#ifdef __WUP__
++   /* ROM paging (libretro.cpp sets these): a bank's 16 KB read from the ROM file; the slots to keep (0: no paging) */
++   extern void (*gambatte_wup_bank_read)(unsigned bank, unsigned char *dst);
++   extern unsigned gambatte_wup_rom_slots;
++#endif
++}
++namespace gambatte
++{
+ 
+    enum OamDmaSrc { oam_dma_src_rom,
+                  oam_dma_src_sram,
+@@ -75,8 +83,15 @@
+ 
+          unsigned char * romdataend() const
+          {
++#ifdef __WUP__
++            return romdata() + nbanks_ * 0x4000ul;   /* (paged: past what is resident; the bank count) */
++#else
+             return rambankdata_ - 0x4000;
++#endif
+          }
++#ifdef __WUP__
++         bool paged() const { return nslots_ != 0; }
++#endif
+ 
+          unsigned char * wramdata(unsigned area) const
+          {
+@@ -131,6 +146,16 @@
+          void setOamDmaSrc(OamDmaSrc oamDmaSrc);
+ 
+       private:
++#ifdef __WUP__
++         /* ROM paging (wup-retroarch): bank 0 resident, the others through nslots_ slots of 16 KB after it, read from
++            the ROM file when mapped (gambatte_wup_bank_read), the least recently mapped slot replaced. */
++         enum { MAX_BANKS = 512 };
++         unsigned nbanks_, nslots_, tick_;
++         short bankslot_[MAX_BANKS];                 /* bank -> slot, or -1 */
++         short slotbank_[MAX_BANKS];                 /* slot -> bank, or -1 */
++         unsigned slotage_[MAX_BANKS];
++         unsigned char *mapBank(unsigned bank);
++#endif
+          unsigned char *romdata_[2];
+          unsigned char *wramdata_[2];
+          const unsigned char *rmem_[0x10];
+--- a/libgambatte/src/mem/memptrs.cpp
++++ b/libgambatte/src/mem/memptrs.cpp
+@@ -17,6 +17,9 @@
+  *   59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.             *
+  ***************************************************************************/
+ #include "memptrs.h"
++#ifdef __WUP__
++#include <new>
++#endif
+ #include <algorithm>
+ #include <cstring>
+ 
+@@ -31,6 +34,9 @@
+       , vrambankptr_(0)
+       , rsrambankptr_(0)
+       , wsrambankptr_(0)
++#ifdef __WUP__
++      , nbanks_(0), nslots_(0), tick_(0)
++#endif
+       ,memchunk_(0)
+       , rambankdata_(0)
+       , wramdataend_(0)
+@@ -46,15 +52,46 @@
+    void MemPtrs::reset(const unsigned rombanks, const unsigned rambanks, const unsigned wrambanks)
+    {
+       delete []memchunk_;
++#ifdef __WUP__
++      /* the cartridge's memory: with every ROM bank if that can be had (and libretro.cpp, which knows what else must
++         fit, did not ask for fewer), else bank 0 and slots for the rest, as many as can be had: the allocation itself
++         decides (tried without the abort a failed new would be), and gambatte_wup_rom_slots says what was got */
++      const bool can_page = gambatte_wup_bank_read && rombanks > 3 && rombanks <= MAX_BANKS;
++      unsigned resident   = rombanks;
++      nbanks_ = rombanks;
++      nslots_ = (can_page && gambatte_wup_rom_slots && gambatte_wup_rom_slots + 1 < rombanks) ? gambatte_wup_rom_slots : 0;
++      memchunk_ = 0;
++      for (;;)
++      {
++         resident  = nslots_ ? 1 + nslots_ : rombanks;
++         memchunk_ = new (std::nothrow) unsigned char[
++            0x4000 + resident * 0x4000ul + 0x4000 + rambanks * 0x2000ul + wrambanks * 0x1000ul + 0x4000];
++         if (memchunk_ || !can_page || nslots_ == 2)
++            break;
++         nslots_ = nslots_ ? nslots_ - 1 : rombanks - 2;          /* (fewer: down to two slots) */
++      }
++      if (!memchunk_)                                             /* (nothing to be had: as a failed new) */
++         memchunk_ = new unsigned char[
++            0x4000 + resident * 0x4000ul + 0x4000 + rambanks * 0x2000ul + wrambanks * 0x1000ul + 0x4000];
++      gambatte_wup_rom_slots = nslots_;
++      if (nslots_)
++      {
++         for (unsigned i = 0; i < MAX_BANKS; ++i) { bankslot_[i] = slotbank_[i] = -1; slotage_[i] = 0; }
++         tick_ = 0;
++      }
++#else
++      const unsigned resident = rombanks;
+       memchunk_     = new unsigned char[
+          0x4000 
+-         + rombanks * 0x4000ul + 0x4000
++         + resident * 0x4000ul + 0x4000
+          + rambanks * 0x2000ul 
+          + wrambanks * 0x1000ul 
+          + 0x4000];
++#endif
+ 
+       romdata_[0]   = romdata();   
+-      rambankdata_  = romdata_[0] + rombanks * 0x4000ul + 0x4000;
++      romdata_[1]   = 0;
++      rambankdata_  = romdata_[0] + resident * 0x4000ul + 0x4000;
+       wramdata_[0]  = rambankdata_ + rambanks * 0x2000ul;
+       wramdataend_ = wramdata_[0] + wrambanks * 0x1000ul;
+ 
+@@ -71,16 +108,55 @@
+       setWrambank(1);
+    }
+ 
++#ifdef __WUP__
++   /* a bank's 16 KB: resident (all of them unpaged, bank 0 always), or in a slot, read into the least recently
++      mapped slot that is not mapped now */
++   unsigned char *MemPtrs::mapBank(const unsigned bank)
++   {
++      if (!nslots_ || bank == 0)
++         return romdata() + bank * 0x4000ul;
++      int s = bank < MAX_BANKS ? bankslot_[bank] : -1;
++      if (s < 0)
++      {
++         unsigned best = 0;
++         s = -1;
++         for (unsigned i = 0; i < nslots_; ++i)
++         {
++            unsigned char *const p = romdata() + (1 + i) * 0x4000ul;
++            if (p == romdata_[0] || p - 0x4000 == romdata_[1])
++               continue;                                   /* (mapped now) */
++            if (slotbank_[i] < 0) { s = i; break; }
++            if (s < 0 || slotage_[i] < best) { s = i; best = slotage_[i]; }
++         }
++         if (slotbank_[s] >= 0)
++            bankslot_[slotbank_[s]] = -1;
++         gambatte_wup_bank_read(bank, romdata() + (1 + s) * 0x4000ul);
++         slotbank_[s]    = bank;
++         bankslot_[bank] = s;
++      }
++      slotage_[s] = ++tick_;
++      return romdata() + (1 + s) * 0x4000ul;
++   }
++#endif
++
+    void MemPtrs::setRombank0(const unsigned bank)
+    {
++#ifdef __WUP__
++      romdata_[0] = mapBank(bank);
++#else
+       romdata_[0] = romdata() + bank * 0x4000ul;
++#endif
+       rmem_[0x3] = rmem_[0x2] = rmem_[0x1] = rmem_[0x0] = romdata_[0];
+       disconnectOamDmaAreas();
+    }
+ 
+    void MemPtrs::setRombank(const unsigned bank)
+    {
++#ifdef __WUP__
++      romdata_[1] = mapBank(bank) - 0x4000;
++#else
+       romdata_[1] = romdata() + bank * 0x4000ul - 0x4000;
++#endif
+       rmem_[0x7] = rmem_[0x6] = rmem_[0x5] = rmem_[0x4] = romdata_[1];
+       disconnectOamDmaAreas();
+    }
+--- a/libgambatte/src/mem/cartridge.cpp
++++ b/libgambatte/src/mem/cartridge.cpp
+@@ -971,10 +971,22 @@
+       huc3_.set(false);
+ 
+ #ifdef __WUP__                       /* (the ROM from its file: libretro.cpp) */
++      if (memptrs_.paged())                /* (bank 0 alone: the others are read as they are mapped) */
++         gambatte_wup_rom_read(memptrs_.romdata(), 0x4000);
++      else if (gambatte_wup_rom_read)
++      {
++         gambatte_wup_rom_read(memptrs_.romdata(), (romsize / 0x4000) * 0x4000ul);
++         std::memset(memptrs_.romdata() + (romsize / 0x4000) * 0x4000ul, 0xFF, (rombanks - romsize / 0x4000) * 0x4000ul);
++      }
++      else
++#endif
++      {
++#ifdef __WUP__                       /* (the ROM from its file: libretro.cpp) */
+       if (gambatte_wup_rom_read) gambatte_wup_rom_read(memptrs_.romdata(), (romsize / 0x4000) * 0x4000ul); else
+ #endif
+       memcpy(memptrs_.romdata(), romdata, ((romsize / 0x4000) * 0x4000ul) * sizeof(unsigned char));
+       std::memset(memptrs_.romdata() + (romsize / 0x4000) * 0x4000ul, 0xFF, (rombanks - romsize / 0x4000) * 0x4000ul);
++      }
+ 
+       /* Pre-descramble every 16 KiB bank's 0x100..0x1FF window so the
+        * scrambled header region reads correctly through the normal
+@@ -984,7 +996,11 @@
+        * lexicographically smaller half and skip the fixed points to
+        * avoid double-swapping. */
+       if (type == SACHEN_MMC1) {
++#ifdef __WUP__
++         const unsigned filledBanks = memptrs_.paged() ? 1 : romsize / 0x4000;   /* (paged: what is resident) */
++#else
+          const unsigned filledBanks = romsize / 0x4000;
++#endif
+          for (unsigned bank = 0; bank < filledBanks; ++bank) {
+             unsigned char *const window = memptrs_.romdata() + bank * 0x4000ul + 0x100;
+             for (unsigned i = 0; i < 0x100; ++i) {
+@@ -1048,7 +1064,12 @@
+             cmp = ((cmp >> 2 | cmp << 6) ^ 0x45) & 0xFF;
+          }
+ 
++#ifdef __WUP__
++         const unsigned ggBanks = memptrs_.paged() ? 1 : static_cast<std::size_t>(memptrs_.romdataend() - memptrs_.romdata()) / 0x4000;
++         for (unsigned bank = 0; bank < ggBanks; ++bank)   /* (paged: bank 0 alone is resident) */
++#else
+          for (unsigned bank = 0; bank < static_cast<std::size_t>(memptrs_.romdataend() - memptrs_.romdata()) / 0x4000; ++bank)
++#endif
+          {
+             if (mbc->isAddressWithinAreaRombankCanBeMappedTo(addr, bank)
+                   && (cmp > 0xFF || memptrs_.romdata()[bank * 0x4000ul + (addr & 0x3FFF)] == cmp))
