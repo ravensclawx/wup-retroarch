@@ -4,7 +4,7 @@
  *   Video: the game's frames and RGUI's menu onto the pad's 8-bit screen through a palette (below: half the memory and
  *     the writes of RGB565). A game at the largest whole scale that fits (a Game Boy's 160 x 144: 480 x 432), centred; RGUI at the
  *     pad's shape (424 x 240, gen.py) twice over (848 x 480). Each picture row is made once and copied for the rows it
- *     is repeated on. Vsync adaptive. RetroArch's messages (and its framerate, when asked for) beside the game.
+ *     is repeated on. Vsync adaptive. RetroArch's framerate, when asked for, beside the game.
  *   Audio: 16-bit stereo at 48 kHz into libwup's speaker ring (RetroArch's flush made integer: gen.py).
  *   Controller: the pad's buttons as RetroArch's (button n is RETRO_DEVICE_ID_JOYPAD_n, with a built-in profile for
  *     the bindings: gen.py), both sticks, the rumble motor. Home: the menu over a game; with no game, back to the
@@ -129,10 +129,10 @@ static void blit(const void *src, unsigned w, unsigned h, unsigned pitch, bool r
    }
 }
 
-/* ---- on the screen, beside the game: RetroArch's messages under it, and its framerate (Settings > On-Screen Display >
-   Notifications > Display Framerate: frames run in the last second) in the margin at the left. Drawn with libwup's
-   text into a strip of RGB565 (allocated the first time), then onto the screen through the palette; when they
-   change. */
+/* ---- on the screen, beside the game: RetroArch's framerate, when its setting asks for it (Settings > On-Screen
+   Display > Notifications > Display Framerate: frames run in the last second), in the margin at the left. Drawn with
+   libwup's text into a small strip of RGB565 (allocated the first time), then onto the screen through the palette;
+   when it changes. Nothing else is drawn over RetroArch. */
 static uint32_t osd_t0;
 static int osd_frames;
 static char osd_fps[24];
@@ -148,23 +148,22 @@ static void osd_count(void) {
       osd_frames = 0; osd_t0 = now;
    }
 }
-static void osd_line(int x, int y, int w, const char *text, bool centred) {   /* (w: a multiple of 2) */
-   if (!osd_strip && !(osd_strip = (px_t *)malloc(GFX_W * OSD_H * sizeof(px_t)))) return;
+static void osd_line(int x, int y, int w, const char *text, bool centred) {   /* (w: a multiple of 4, at most 192) */
+   (void)centred;
+   if (w > 192) w = 192;
+   if (!osd_strip && !(osd_strip = (px_t *)malloc(192 * OSD_H * sizeof(px_t)))) return;
    memset(osd_strip, 0, (size_t)w * OSD_H * sizeof(px_t));
    if (text && *text) {
       gfx_target(osd_strip, w, OSD_H);
-      if (centred) gfx_text_c(&font_small, w / 2, OSD_H - 6, text, RGB(200, 200, 200));
-      else gfx_text(&font_small, 12, OSD_H - 6, text, RGB(200, 200, 200));
+      gfx_text(&font_small, 12, OSD_H - 6, text, RGB(200, 200, 200));
    }
    blit(osd_strip, (unsigned)w, OSD_H, (unsigned)w * sizeof(px_t), false, x, y, 1);
 }
-static void osd_draw(int left, int bottom, const char *msg, bool fps_show) {
-   char now[160];
-   snprintf(now, sizeof now, "%s|%s", fps_show ? osd_fps : "", msg ? msg : "");
+static void osd_draw(int left, bool fps_show) {
+   const char *now = fps_show ? osd_fps : "";
    if (!strcmp(now, osd_shown)) return;
-   strcpy(osd_shown, now);
-   if (left >= 24) osd_line(0, 6, left & ~3, fps_show ? osd_fps : NULL, false);
-   if (GFX_H - bottom >= OSD_H) osd_line(0, GFX_H - OSD_H, GFX_W & ~3, msg, true);
+   strlcpy(osd_shown, now, sizeof osd_shown);
+   if (left >= 24) osd_line(0, 6, left & ~3, now, false);
 }
 /* vsync, adaptive: a frame done early waits for the screen's refresh (59.94 a second, the game's pace); a frame that
    ran late does not, or each slow frame would cost two refreshes */
@@ -212,14 +211,10 @@ static bool wup_gfx_frame(void *data, const void *frame, unsigned width, unsigne
       if (v->menu && v->menu_w && v->menu_h) {
          int scale = v->menu_w * 2 <= GFX_W && v->menu_h * 2 <= GFX_H ? 2 : 1;
          int x0 = ((GFX_W - (int)v->menu_w * scale) / 2) & ~3, y0 = (GFX_H - (int)v->menu_h * scale) / 2;
-         static char menu_msg[160];                     /* (the message drawn over it) */
-         const char *m = msg ? msg : "";
          if (!v->cleared) { clear_screen(); v->cleared = true; v->menu_new = true; }
-         if (v->menu_new || strncmp(m, menu_msg, sizeof menu_msg - 1)) {   /* (only when either changed: the menu
-                                                           is still most of the time) */
+         if (v->menu_new) {                             /* (only when RGUI drew it again: the menu is still most of
+                                                           the time) */
             blit(v->menu, v->menu_w, v->menu_h, v->menu_w * 2, false, x0, y0, scale);
-            if (*m) osd_line(0, GFX_H - OSD_H, GFX_W & ~3, m, true);   /* (over the menu's last rows) */
-            strlcpy(menu_msg, m, sizeof menu_msg);
             v->menu_new = false;
             shown();
          }
@@ -235,7 +230,8 @@ static bool wup_gfx_frame(void *data, const void *frame, unsigned width, unsigne
    int x0 = ((GFX_W - (int)width * scale) / 2) & ~3, y0 = (GFX_H - (int)height * scale) / 2;   /* (x0: word stores) */
    if (width != v->last_w || height != v->last_h || v->cleared) { clear_screen(); v->last_w = width; v->last_h = height; v->cleared = false; }
    blit(frame, width, height, pitch, rgb32, x0, y0, scale);
-   osd_draw(x0, y0 + (int)height * scale, msg, video_info->fps_show);
+   (void)msg;
+   osd_draw(x0, video_info->fps_show);
    shown();
    vsync();
    return true;

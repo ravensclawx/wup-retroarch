@@ -242,6 +242,18 @@ for f_ in ('runloop.h', 'record/record_driver.h'):
         i_ = s_.index('#include')
         s_ = s_[:i_] + '#ifdef __WUP__                       /* (the pad: its paths are short; 8192 each was 112 KB) */\n#define WUP_LONG_PATH 512\n#else\n#define WUP_LONG_PATH 8192\n#endif\n' + s_[i_:]
         open(p_, 'w').write(s_)
+# save states written as they are: the compressing stream needs about 500 KB before it writes a byte (two 128 KB
+# buffers, deflate's state), more than the pad has beside a game: the file could not be opened
+edit(os.path.join(RA, 'config.def.h'), '#else\n#define DEFAULT_SAVESTATE_FILE_COMPRESSION true\n#endif\n',
+     '#elif defined(__WUP__)               /* (the compressing stream: 500 KB the pad has not got beside a game) */\n#define DEFAULT_SAVESTATE_FILE_COMPRESSION false\n'
+     '#else\n#define DEFAULT_SAVESTATE_FILE_COMPRESSION true\n#endif\n',
+     '#elif defined(__WUP__)               /* (the compressing stream')
+# a state file that cannot be opened ends the save with its error: RetroArch tried again at every frame, at 0% for ever
+edit(os.path.join(RA, 'tasks/task_save.c'), '      if (!state->file)\n         return;\n   }\n\n   if (!state->data)\n',
+     '      if (!state->file)\n#ifdef __WUP__                       /* (not tried again for ever: its error, and done) */\n      {\n'
+     '         char err[PATH_MAX_LENGTH + 64];\n         snprintf(err, sizeof(err), "%s %s", msg_hash_to_str(MSG_FAILED_TO_SAVE_STATE_TO), state->path);\n'
+     '         task_set_error(task, strdup(err));\n         task_save_handler_finished(task, state);\n         return;\n      }\n#else\n         return;\n#endif\n   }\n\n   if (!state->data)\n',
+     '(not tried again for ever: its error, and done)')
 edit(os.path.join(RA, 'config.def.h'), '#if defined(DINGUX)\n#define DEFAULT_INPUT_MAX_USERS 1',
      '#if defined(DINGUX) || defined(__WUP__)               /* (one controller: and the build holds MAX_USERS) */\n#define DEFAULT_INPUT_MAX_USERS 1', '__WUP__)               /* (one controller')
 edit(os.path.join(RA, 'input/input_defines.h'), '#define MAX_USERS                      16',
