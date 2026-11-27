@@ -63,6 +63,7 @@ typedef struct {
    const uint16_t *menu;           /* RGUI's frame (its own buffer), menu_w x menu_h */
    unsigned menu_w, menu_h;
    bool menu_on, cleared;
+   bool menu_new;                  /* RGUI drew its frame again (it gives it only then): to the screen */
    unsigned last_w, last_h;        /* the game's last frame size: the screen cleared when it changes */
 } wup_video_t;
 
@@ -211,10 +212,17 @@ static bool wup_gfx_frame(void *data, const void *frame, unsigned width, unsigne
       if (v->menu && v->menu_w && v->menu_h) {
          int scale = v->menu_w * 2 <= GFX_W && v->menu_h * 2 <= GFX_H ? 2 : 1;
          int x0 = ((GFX_W - (int)v->menu_w * scale) / 2) & ~3, y0 = (GFX_H - (int)v->menu_h * scale) / 2;
-         if (!v->cleared) { clear_screen(); v->cleared = true; }
-         blit(v->menu, v->menu_w, v->menu_h, v->menu_w * 2, false, x0, y0, scale);
-         if (msg && *msg) osd_line(0, GFX_H - OSD_H, GFX_W & ~3, msg, true);   /* (over the menu's last rows) */
-         shown();
+         static char menu_msg[160];                     /* (the message drawn over it) */
+         const char *m = msg ? msg : "";
+         if (!v->cleared) { clear_screen(); v->cleared = true; v->menu_new = true; }
+         if (v->menu_new || strncmp(m, menu_msg, sizeof menu_msg - 1)) {   /* (only when either changed: the menu
+                                                           is still most of the time) */
+            blit(v->menu, v->menu_w, v->menu_h, v->menu_w * 2, false, x0, y0, scale);
+            if (*m) osd_line(0, GFX_H - OSD_H, GFX_W & ~3, m, true);   /* (over the menu's last rows) */
+            strlcpy(menu_msg, m, sizeof menu_msg);
+            v->menu_new = false;
+            shown();
+         }
       }
       wup_vblank();                                     /* (one frame per refresh: 59.94 a second) */
       return true;
@@ -250,7 +258,7 @@ static void wup_set_texture_frame(void *data, const void *frame, bool rgb32, uns
    wup_video_t *v = (wup_video_t *)data;
    (void)alpha;
    if (!v || rgb32) return;
-   v->menu = (uint16_t *)frame; v->menu_w = width; v->menu_h = height;
+   v->menu = (uint16_t *)frame; v->menu_w = width; v->menu_h = height; v->menu_new = true;
 }
 static void wup_set_texture_enable(void *data, bool state, bool full_screen) {
    wup_video_t *v = (wup_video_t *)data;
