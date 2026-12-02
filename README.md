@@ -58,7 +58,7 @@ change a small checked edit in `#ifdef __WUP__`:
 
     python3 ../libwup/tools/wupbuild.py .          # RetroArch and its cores -> build/apps/
 
-next to a checkout of wup-homebrew (`../libwup`). `python3 ../wup-menu/tools/mkrepo.py .` makes the App Store
+next to a checkout of wup-homebrew (`../libwup`). `python3 ../wup-homebrew/menu/tools/mkrepo.py .` makes the App Store
 package: RetroArch, the cores and their info files at their places on the pad.
 
 ## Licences
